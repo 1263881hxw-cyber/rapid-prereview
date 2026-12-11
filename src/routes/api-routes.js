@@ -1,3 +1,4 @@
+import { STATUS_CODES } from 'http';
 import { Router } from 'express';
 import bodyParser from 'body-parser';
 import cors from 'cors';
@@ -15,6 +16,7 @@ import { createEmailMessages } from '../utils/email';
 import { createContactPointId } from '../utils/ids';
 import { omitPrivate } from '../utils/actions';
 import { getPdfUrl } from '../utils/preprints';
+import { classifyUpstreamError } from '../utils/pdf-proxy-error';
 
 const jsonParser = bodyParser.json({ limit: '2mb' });
 
@@ -397,18 +399,56 @@ router.get('/pdf', async (req, res, next) => {
   }
 
   let r;
-  try {
-    r = await fetch(pdfUrl, {
-      method: 'GET'
-    });
-  } catch (err) {
-    return next(err);
+  let failure;
+  // at most 2 attempts: the initial request and one retry
+  for (let attempt = 0; attempt < 2; attempt++) {
+    if (attempt > 0) {
+      await new Promise(resolve => setTimeout(resolve, 1000));
+    }
+
+    try {
+      r = await fetch(pdfUrl, {
+        method: 'GET'
+      });
+    } catch (err) {
+      req.log.warn({ err, pdfUrl }, 'PDF proxy: upstream request failed');
+      r = null;
+    }
+
+    if (r && r.ok) {
+      break;
+    }
+
+    if (r) {
+      r.body.resume(); // discard the error body to free the socket
+    }
+
+    failure = classifyUpstreamError(r ? r.status : null);
+    if (!failure.retryable) {
+      break;
+    }
   }
 
-  if (r.ok) {
+  if (r && r.ok) {
+    // `pdfUrl` is user controlled: never serve e.g. HTML from our origin
+    const contentType = r.headers.get('content-type');
+    res.setHeader(
+      'Content-Type',
+      /^application\/(pdf|octet-stream)\b/i.test(contentType)
+        ? contentType
+        : 'application/octet-stream'
+    );
     r.body.pipe(res);
   } else {
-    next(createError(r.status));
+    const { statusCode, message } = failure;
+    res.status(statusCode).json({
+      '@type': 'Error',
+      statusCode,
+      name: STATUS_CODES[statusCode],
+      description: message,
+      error: message,
+      upstreamStatus: r ? r.status : null
+    });
   }
 });
 

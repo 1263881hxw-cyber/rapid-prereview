@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import PropTypes from 'prop-types';
 import throttle from 'lodash/throttle';
 import { Document, Page } from 'react-pdf/dist/entry.webpack';
+import Button from './button';
 
 const CSS_MAX_WIDTH = 900; // keep in sync with CSS
 
@@ -22,6 +23,12 @@ export default function PdfViewer({ docId, pdfUrl, loading }) {
   const [width, setWidth] = useState(getWidth());
   const [focused, setFocused] = useState(0);
   const [dims, setDims] = useState([]);
+  const [failedFile, setFailedFile] = useState(null);
+  const [attempt, setAttempt] = useState(0);
+
+  const file = `${process.env.API_URL}/api/pdf?preprintId=${encodeURIComponent(
+    docId
+  )}${pdfUrl ? `&pdfUrl=${encodeURIComponent(pdfUrl)}` : ''}`;
 
   useEffect(() => {
     const throttled = throttle(
@@ -76,59 +83,83 @@ export default function PdfViewer({ docId, pdfUrl, loading }) {
   return (
     <div className="pdf-viewer" ref={containerEl}>
       <div className="pdf-margin">
-        <Document
-          file={`${process.env.API_URL}/api/pdf?preprintId=${encodeURIComponent(
-            docId
-          )}${pdfUrl ? `&pdfUrl=${encodeURIComponent(pdfUrl)}` : ''}`}
-          loading={loading}
-          onLoadSuccess={async pdf => {
-            let dims = [];
-            for (let i = 0; i < pdf.numPages; i++) {
-              const page = await pdf.getPage(i + 1);
-              const [, , w, h] = page.view;
+        {failedFile === file ? (
+          <div className="pdf-viewer__error" role="alert">
+            <p>
+              The PDF could not be loaded. The preprint server is most likely
+              temporarily unavailable.
+            </p>
+            <Button
+              primary={true}
+              pill={true}
+              onClick={() => {
+                setFailedFile(null);
+                setAttempt(attempt + 1);
+              }}
+            >
+              Retry
+            </Button>
+            {!!pdfUrl && (
+              <a href={pdfUrl} target="_blank" rel="noreferrer noopener">
+                Open the original PDF
+              </a>
+            )}
+          </div>
+        ) : (
+          <Document
+            key={attempt}
+            file={file}
+            loading={loading}
+            onLoadError={() => setFailedFile(file)}
+            onLoadSuccess={async pdf => {
+              let dims = [];
+              for (let i = 0; i < pdf.numPages; i++) {
+                const page = await pdf.getPage(i + 1);
+                const [, , w, h] = page.view;
 
-              dims.push({ w, h });
-            }
-            if (isMountedRef.current) {
-              setDims(dims);
-            }
-          }}
-        >
-          {dims.map((dim, i) =>
-            i === focused ||
-            i === focused - 1 ||
-            i === focused - 2 ||
-            i === focused + 1 ||
-            i === focused + 2 ? (
-              <Page
-                key={i}
-                width={width}
-                loading={
-                  <VirtualPage
-                    width={width}
-                    height={getScaledPageHeight({
-                      desiredWidth: width,
-                      nativeWidth: dim.w,
-                      nativeHeight: dim.h
-                    })}
-                  />
-                }
-                pageNumber={i + 1}
-                renderAnnotationLayer={false}
-              />
-            ) : (
-              <VirtualPage
-                key={i}
-                width={width}
-                height={getScaledPageHeight({
-                  desiredWidth: width,
-                  nativeWidth: dim.w,
-                  nativeHeight: dim.h
-                })}
-              />
-            )
-          )}
-        </Document>
+                dims.push({ w, h });
+              }
+              if (isMountedRef.current) {
+                setDims(dims);
+              }
+            }}
+          >
+            {dims.map((dim, i) =>
+              i === focused ||
+              i === focused - 1 ||
+              i === focused - 2 ||
+              i === focused + 1 ||
+              i === focused + 2 ? (
+                <Page
+                  key={i}
+                  width={width}
+                  loading={
+                    <VirtualPage
+                      width={width}
+                      height={getScaledPageHeight({
+                        desiredWidth: width,
+                        nativeWidth: dim.w,
+                        nativeHeight: dim.h
+                      })}
+                    />
+                  }
+                  pageNumber={i + 1}
+                  renderAnnotationLayer={false}
+                />
+              ) : (
+                <VirtualPage
+                  key={i}
+                  width={width}
+                  height={getScaledPageHeight({
+                    desiredWidth: width,
+                    nativeWidth: dim.w,
+                    nativeHeight: dim.h
+                  })}
+                />
+              )
+            )}
+          </Document>
+        )}
       </div>
     </div>
   );
